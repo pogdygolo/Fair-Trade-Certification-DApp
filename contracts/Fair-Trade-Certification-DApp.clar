@@ -4,7 +4,14 @@
 (define-constant ERR_ALREADY_EXISTS (err u102))
 (define-constant ERR_INVALID_STATUS (err u103))
 (define-constant ERR_INVALID_SCORE (err u104))
+(define-constant ERR_PROPOSAL_NOT_FOUND (err u105))
+(define-constant ERR_ALREADY_VOTED (err u106))
+(define-constant ERR_PROPOSAL_EXPIRED (err u107))
+(define-constant ERR_INSUFFICIENT_VOTES (err u108))
+(define-constant PROPOSAL_DURATION u1008)
+(define-constant REQUIRED_SIGNATURES u3)
 
+(define-data-var next-proposal-id uint u1)
 (define-data-var next-certification-id uint u1)
 (define-data-var next-audit-id uint u1)
 
@@ -238,4 +245,108 @@
     total-audits: (- (var-get next-audit-id) u1),
     contract-owner: CONTRACT_OWNER
   }
+)
+
+(define-map authority-members principal bool)
+(define-map proposal-votes { proposal-id: uint, voter: principal } bool)
+
+(define-map proposals
+  uint
+  {
+    proposer: principal,
+    action-type: (string-ascii 20),
+    target: principal,
+    created-at: uint,
+    executed: bool,
+    votes-for: uint,
+    votes-against: uint,
+    description: (string-ascii 200)
+  }
+)
+
+(define-public (add-authority-member (member principal))
+  (begin
+    (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_UNAUTHORIZED)
+    (ok (map-set authority-members member true))
+  )
+)
+
+(define-public (create-proposal 
+  (action-type (string-ascii 20))
+  (target principal)
+  (description (string-ascii 200))
+)
+  (let
+    (
+      (proposal-id (var-get next-proposal-id))
+    )
+    (asserts! (default-to false (map-get? authority-members tx-sender)) ERR_UNAUTHORIZED)
+    
+    (map-set proposals proposal-id
+      {
+        proposer: tx-sender,
+        action-type: action-type,
+        target: target,
+        created-at: stacks-block-height,
+        executed: false,
+        votes-for: u0,
+        votes-against: u0,
+        description: description
+      }
+    )
+    
+    (var-set next-proposal-id (+ proposal-id u1))
+    (ok proposal-id)
+  )
+)
+
+(define-public (vote-on-proposal (proposal-id uint) (support bool))
+  (let
+    (
+      (proposal (unwrap! (map-get? proposals proposal-id) ERR_PROPOSAL_NOT_FOUND))
+      (vote-key { proposal-id: proposal-id, voter: tx-sender })
+    )
+    (asserts! (default-to false (map-get? authority-members tx-sender)) ERR_UNAUTHORIZED)
+    (asserts! (is-none (map-get? proposal-votes vote-key)) ERR_ALREADY_VOTED)
+    (asserts! (< stacks-block-height (+ (get created-at proposal) PROPOSAL_DURATION)) ERR_PROPOSAL_EXPIRED)
+    
+    (map-set proposal-votes vote-key true)
+    
+    (map-set proposals proposal-id
+      (merge proposal
+        {
+          votes-for: (if support (+ (get votes-for proposal) u1) (get votes-for proposal)),
+          votes-against: (if support (get votes-against proposal) (+ (get votes-against proposal) u1))
+        }
+      )
+    )
+    (ok true)
+  )
+)
+
+(define-public (execute-proposal (proposal-id uint))
+  (let
+    (
+      (proposal (unwrap! (map-get? proposals proposal-id) ERR_PROPOSAL_NOT_FOUND))
+    )
+    (asserts! (>= (get votes-for proposal) REQUIRED_SIGNATURES) ERR_INSUFFICIENT_VOTES)
+    (asserts! (not (get executed proposal)) ERR_ALREADY_EXISTS)
+    
+    (map-set proposals proposal-id
+      (merge proposal { executed: true })
+    )
+    (ok true)
+  )
+)
+
+(define-read-only (get-proposal (proposal-id uint))
+  (map-get? proposals proposal-id)
+)
+
+(define-read-only (has-voted (proposal-id uint) (voter principal))
+  (is-some (map-get? proposal-votes { proposal-id: proposal-id, voter: voter }))
+)
+
+(define-read-only (is-authority-member (member principal))
+  (default-to false (map-get? authority-members member))
 )
