@@ -11,6 +11,12 @@
 (define-constant PROPOSAL_DURATION u1008)
 (define-constant REQUIRED_SIGNATURES u3)
 
+(define-constant ERR_INVALID_RATING (err u109))
+(define-constant ERR_SELF_RATING (err u110))
+(define-constant ERR_DUPLICATE_RATING (err u111))
+
+(define-data-var next-rating-id uint u1)
+
 (define-data-var next-proposal-id uint u1)
 (define-data-var next-certification-id uint u1)
 (define-data-var next-audit-id uint u1)
@@ -349,4 +355,108 @@
 
 (define-read-only (is-authority-member (member principal))
   (default-to false (map-get? authority-members member))
+)
+
+
+(define-map ratings
+  uint
+  {
+    certification-id: uint,
+    rater: principal,
+    rating: uint,
+    comment: (string-ascii 200),
+    timestamp: uint
+  }
+)
+
+(define-map certification-ratings uint (list 100 uint))
+(define-map user-certification-ratings { user: principal, certification-id: uint } bool)
+
+(define-public (submit-rating 
+  (certification-id uint)
+  (rating uint)
+  (comment (string-ascii 200))
+)
+  (let
+    (
+      (rating-id (var-get next-rating-id))
+      (certification (unwrap! (map-get? certifications certification-id) ERR_NOT_FOUND))
+      (current-ratings (default-to (list) (map-get? certification-ratings certification-id)))
+      (rating-key { user: tx-sender, certification-id: certification-id })
+    )
+    (asserts! (and (>= rating u1) (<= rating u5)) ERR_INVALID_RATING)
+    (asserts! (not (is-eq tx-sender (get producer certification))) ERR_SELF_RATING)
+    (asserts! (is-none (map-get? user-certification-ratings rating-key)) ERR_DUPLICATE_RATING)
+    (asserts! (is-eq (get status certification) "active") ERR_INVALID_STATUS)
+    
+    (map-set ratings rating-id
+      {
+        certification-id: certification-id,
+        rater: tx-sender,
+        rating: rating,
+        comment: comment,
+        timestamp: stacks-block-height
+      }
+    )
+    
+    (map-set certification-ratings certification-id
+      (unwrap-panic (as-max-len? (append current-ratings rating-id) u100))
+    )
+    
+    (map-set user-certification-ratings rating-key true)
+    (var-set next-rating-id (+ rating-id u1))
+    (ok rating-id)
+  )
+)
+
+(define-read-only (get-rating (rating-id uint))
+  (map-get? ratings rating-id)
+)
+
+(define-read-only (get-certification-average-rating (certification-id uint))
+  (match (map-get? certification-ratings certification-id)
+    rating-list
+      (let ((total-ratings (len rating-list)))
+        (if (> total-ratings u0)
+          (some (/ (fold calculate-rating-sum rating-list u0) total-ratings))
+          none
+        )
+      )
+    none
+  )
+)
+
+(define-read-only (get-producer-reputation (producer principal))
+  (match (map-get? producer-certifications producer)
+    cert-list (some (calculate-producer-average producer cert-list))
+    none
+  )
+)
+
+(define-private (calculate-rating-sum (rating-id uint) (sum uint))
+  (match (map-get? ratings rating-id)
+    rating (+ sum (get rating rating))
+    sum
+  )
+)
+
+(define-private (calculate-producer-average (producer principal) (cert-list (list 50 uint)))
+  (fold calc-cert-avg cert-list { total: u0, count: u0, result: u0 })
+)
+
+(define-private (calc-cert-avg 
+  (cert-id uint) 
+  (acc { total: uint, count: uint, result: uint })
+)
+  (match (get-certification-average-rating cert-id)
+    avg-rating 
+      { 
+        total: (+ (get total acc) avg-rating), 
+        count: (+ (get count acc) u1),
+        result: (if (> (+ (get count acc) u1) u0) 
+                  (/ (+ (get total acc) avg-rating) (+ (get count acc) u1)) 
+                  u0)
+      }
+    acc
+  )
 )
