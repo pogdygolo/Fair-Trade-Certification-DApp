@@ -20,6 +20,11 @@
 (define-constant ERR_RENEWAL_NOT_DUE (err u112))
 (define-constant ERR_CERTIFICATION_EXPIRED (err u113))
 
+(define-constant ERR_TRANSFER_PENDING (err u114))
+(define-constant ERR_NOT_CURRENT_OWNER (err u115))
+
+(define-data-var next-transfer-id uint u1)
+
 (define-data-var next-rating-id uint u1)
 
 (define-data-var next-proposal-id uint u1)
@@ -632,4 +637,106 @@
         ))
         none
     )
+)
+
+
+(define-map transfer-requests
+    uint
+    {
+        certification-id: uint,
+        from-owner: principal,
+        to-owner: principal,
+        request-date: uint,
+        approved: bool,
+        completed: bool,
+    }
+)
+
+(define-map certification-transfers
+    uint
+    (list 20 uint)
+)
+
+(define-map ownership-history
+    {
+        certification-id: uint,
+        transfer-id: uint,
+    }
+    {
+        previous-owner: principal,
+        new-owner: principal,
+        transfer-date: uint,
+        approved-by: principal,
+    }
+)
+
+(define-public (request-transfer (certification-id uint) (new-owner principal))
+    (let (
+            (transfer-id (var-get next-transfer-id))
+            (certification (unwrap! (map-get? certifications certification-id) ERR_NOT_FOUND))
+            (current-transfers (default-to (list) (map-get? certification-transfers certification-id)))
+        )
+        (asserts! (is-eq tx-sender (get producer certification)) ERR_NOT_CURRENT_OWNER)
+        (asserts! (is-eq (get status certification) "active") ERR_INVALID_STATUS)
+        
+        (map-set transfer-requests transfer-id {
+            certification-id: certification-id,
+            from-owner: tx-sender,
+            to-owner: new-owner,
+            request-date: stacks-block-height,
+            approved: false,
+            completed: false,
+        })
+        
+        (map-set certification-transfers certification-id
+            (unwrap-panic (as-max-len? (append current-transfers transfer-id) u20))
+        )
+        
+        (var-set next-transfer-id (+ transfer-id u1))
+        (ok transfer-id)
+    )
+)
+
+(define-public (approve-transfer (transfer-id uint))
+    (let (
+            (transfer (unwrap! (map-get? transfer-requests transfer-id) ERR_NOT_FOUND))
+            (certification (unwrap! (map-get? certifications (get certification-id transfer)) ERR_NOT_FOUND))
+        )
+        (asserts! (is-eq tx-sender (get certifier certification)) ERR_UNAUTHORIZED)
+        (asserts! (not (get approved transfer)) ERR_ALREADY_EXISTS)
+        (asserts! (not (get completed transfer)) ERR_ALREADY_EXISTS)
+        
+        (map-set transfer-requests transfer-id (merge transfer { approved: true, completed: true }))
+        
+        (map-set certifications (get certification-id transfer)
+            (merge certification { producer: (get to-owner transfer) })
+        )
+        
+        (map-set ownership-history {
+            certification-id: (get certification-id transfer),
+            transfer-id: transfer-id,
+        } {
+            previous-owner: (get from-owner transfer),
+            new-owner: (get to-owner transfer),
+            transfer-date: stacks-block-height,
+            approved-by: tx-sender,
+        })
+        
+        (ok true)
+    )
+)
+
+(define-read-only (get-transfer-request (transfer-id uint))
+    (map-get? transfer-requests transfer-id)
+)
+
+(define-read-only (get-ownership-history (certification-id uint))
+    (map-get? certification-transfers certification-id)
+)
+
+(define-read-only (get-transfer-details (certification-id uint) (transfer-id uint))
+    (map-get? ownership-history {
+        certification-id: certification-id,
+        transfer-id: transfer-id,
+    })
 )
