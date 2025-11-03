@@ -740,3 +740,49 @@
         transfer-id: transfer-id,
     })
 )
+
+
+(define-private (pick-last (id uint) (acc uint)) id)
+
+(define-private (count (id uint) (acc uint)) (+ acc u1))
+
+(define-read-only (get-certification-risk (certification-id uint))
+  (match (map-get? certifications certification-id)
+    cert
+    (let (
+      (expired (not (and (is-eq (get status cert) "active")
+                         (> (get expiry-date cert) stacks-block-height))))
+      (audit-ids (default-to (list) (map-get? certification-audits certification-id)))
+      (last-audit-id (fold pick-last audit-ids u0))
+      (last-audit (map-get? audits last-audit-id))
+      (audit-overdue (if (is-some last-audit)
+                         (<= (get next-audit-date (unwrap-panic last-audit))
+                             stacks-block-height)
+                         true))
+      (low-compliance (if (is-some last-audit)
+                          (< (get compliance-score (unwrap-panic last-audit)) u70)
+                          true))
+      (transfer-ids (default-to (list) (map-get? certification-transfers certification-id)))
+      (transfer-count (fold count transfer-ids u0))
+      (frequent-transfers (> transfer-count u2))
+      (risk-score (+ (if expired u3 u0)
+                     (if audit-overdue u1 u0)
+                     (if low-compliance u1 u0)
+                     (if frequent-transfers u1 u0)))
+      (level (if (or expired (>= risk-score u3))
+                 "high"
+                 (if (>= risk-score u1) "medium" "low")))
+    )
+      (some {
+        certification-id: certification-id,
+        level: level,
+        expired: expired,
+        audit-overdue: audit-overdue,
+        low-compliance: low-compliance,
+        frequent-transfers: frequent-transfers,
+        last-audit-id: (if (> last-audit-id u0) (some last-audit-id) none),
+      })
+    )
+    none
+  )
+)
